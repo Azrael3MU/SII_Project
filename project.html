@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Учет телевизоров в магазинах | AI Detection</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <style>
+        .detection-box {
+            position: absolute;
+            border: 3px solid #10b981;
+            background: rgba(16, 185, 129, 0.1);
+            pointer-events: none;
+        }
+        .detection-label {
+            position: absolute;
+            top: -25px;
+            left: 0;
+            background: #10b981;
+            color: white;
+            padding: 2px 8px;
+            font-size: 12px;
+            border-radius: 4px;
+            white-space: nowrap;
+        }
+        #videoContainer, #imageContainer {
+            position: relative;
+            display: inline-block;
+        }
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3b82f6;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen">
+    <div class="container mx-auto px-4 py-8">
+        <!-- Header -->
+        <header class="text-center mb-8">
+            <h1 class="text-4xl font-bold text-blue-400 mb-2">📺 Учет телевизоров в магазинах</h1>
+            <p class="text-gray-400">Система автоматического подсчета техники на основе нейронной сети COCO-SSD</p>
+        </header>
+
+        <!-- Model Status -->
+        <div id="modelStatus" class="bg-yellow-900/50 border border-yellow-600 rounded-lg p-4 mb-6 text-center">
+            <div class="flex items-center justify-center gap-3">
+                <div class="loader"></div>
+                <span>Загрузка модели COCO-SSD...</span>
+            </div>
+        </div>
+
+        <!-- Main Content -->
+        <div class="grid lg:grid-cols-3 gap-6">
+            <!-- Left Panel - Input -->
+            <div class="lg:col-span-2 space-y-6">
+                <!-- Mode Selector -->
+                <div class="bg-gray-800 rounded-xl p-6">
+                    <h2 class="text-xl font-semibold mb-4">🎯 Режим работы</h2>
+                    <div class="flex gap-4 flex-wrap">
+                        <button onclick="setMode('image')" id="btnImage" class="px-6 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg transition flex items-center gap-2">
+                            🖼️ Загрузка изображения
+                        </button>
+                        <button onclick="setMode('camera')" id="btnCamera" class="px-6 py-3 bg-gray-700 hover:bg-gray-600 rounded-lg transition flex items-center gap-2">
+                            📹 Веб-камера
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Image Upload Mode -->
+                <div id="imageMode" class="bg-gray-800 rounded-xl p-6">
+                    <h2 class="text-xl font-semibold mb-4">📤 Загрузка изображения</h2>
+                    <input type="file" id="imageInput" accept="image/*" class="hidden" onchange="handleImageUpload(event)">
+                    <label for="imageInput" class="block border-2 border-dashed border-gray-600 rounded-lg p-8 text-center cursor-pointer hover:border-blue-500 transition">
+                        <div class="text-4xl mb-2">📁</div>
+                        <p>Нажмите или перетащите изображение</p>
+                    </label>
+                    <div id="imageContainer" class="mt-4 hidden">
+                        <img id="uploadedImage" class="max-w-full rounded-lg" crossorigin="anonymous">
+                        <div id="imageDetections"></div>
+                    </div>
+                    <button onclick="detectFromImage()" id="btnDetectImage" class="mt-4 w-full py-3 bg-green-600 hover:bg-green-700 rounded-lg transition disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                        🔍 Запустить обработку
+                    </button>
+                </div>
+
+                <!-- Camera Mode -->
+                <div id="cameraMode" class="bg-gray-800 rounded-xl p-6 hidden">
+                    <h2 class="text-xl font-semibold mb-4">📹 Стрим с веб-камеры</h2>
+                    <div id="videoContainer" class="bg-black rounded-lg overflow-hidden">
+                        <video id="webcam" autoplay playsinline class="max-w-full"></video>
+                        <canvas id="videoCanvas" class="hidden"></canvas>
+                        <div id="videoDetections"></div>
+                    </div>
+                    <div class="flex gap-4 mt-4">
+                        <button onclick="startCamera()" id="btnStartCam" class="flex-1 py-3 bg-green-600 hover:bg-green-700 rounded-lg transition">
+                            ▶️ Запустить камеру
+                        </button>
+                        <button onclick="stopCamera()" id="btnStopCam" class="flex-1 py-3 bg-red-600 hover:bg-red-700 rounded-lg transition hidden">
+                            ⏹️ Остановить
+                        </button>
+                        <button onclick="captureAndDetect()" id="btnCapture" class="flex-1 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg transition hidden">
+                            📸 Сделать снимок
+                        </button>
+                    </div>
+                    <label class="flex items-center gap-2 mt-4">
+                        <input type="checkbox" id="autoDetect" class="w-5 h-5">
+                        <span>Автоматическое распознавание в реальном времени</span>
+                    </label>
+                </div>
+
+                <!-- Results -->
+                <div id="resultsPanel" class="bg-gray-800 rounded-xl p-6 hidden">
+                    <h2 class="text-xl font-semibold mb-4">📊 Результаты обработки</h2>
+                    <div id="resultsContent" class="space-y-3"></div>
+                </div>
+            </div>
+
+            <!-- Right Panel - Stats & History -->
+            <div class="space-y-6">
+                <!-- Statistics -->
+                <div class="bg-gray-800 rounded-xl p-6">
+                    <h2 class="text-xl font-semibold mb-4">📈 Статистика</h2>
+                    <div class="space-y-4">
+                        <div class="bg-gray-700 rounded-lg p-4">
+                            <div class="text-3xl font-bold text-blue-400" id="totalDetections">0</div>
+                            <div class="text-gray-400">Всего обнаружено ТВ</div>
+                        </div>
+                        <div class="bg-gray-700 rounded-lg p-4">
+                            <div class="text-3xl font-bold text-green-400" id="totalScans">0</div>
+                            <div class="text-gray-400">Всего сканирований</div>
+                        </div>
+                        <div class="bg-gray-700 rounded-lg p-4">
+                            <div class="text-3xl font-bold text-purple-400" id="avgConfidence">0%</div>
+                            <div class="text-gray-400">Средняя точность</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Export -->
+                <div class="bg-gray-800 rounded-xl p-6">
+                    <h2 class="text-xl font-semibold mb-4">📥 Экспорт отчётов</h2>
+                    <div class="space-y-3">
+                        <button onclick="exportJSON()" class="w-full py-3 bg-yellow-600 hover:bg-yellow-700 rounded-lg transition">
+                            📄 Скачать JSON
+                        </button>
+                        <button onclick="exportExcel()" class="w-full py-3 bg-green-600 hover:bg-green-700 rounded-lg transition">
+                            📊 Скачать Excel
+                        </button>
+                        <button onclick="exportPDF()" class="w-full py-3 bg-red-600 hover:bg-red-700 rounded-lg transition">
+                            📕 Скачать PDF
+                        </button>
+                        <button onclick="clearHistory()" class="w-full py-3 bg-gray-600 hover:bg-gray-700 rounded-lg transition">
+                            🗑️ Очистить историю
+                        </button>
+                    </div>
+                </div>
+
+                <!-- History -->
+                <div class="bg-gray-800 rounded-xl p-6">
+                    <h2 class="text-xl font-semibold mb-4">📜 История запросов</h2>
+                    <div id="historyList" class="space-y-2 max-h-80 overflow-y-auto">
+                        <p class="text-gray-500 text-center">История пуста</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Architecture Info -->
+        <div class="mt-8 bg-gray-800 rounded-xl p-6">
+            <h2 class="text-xl font-semibold mb-4">🧠 Архитектура нейронной сети</h2>
+            <div class="grid md:grid-cols-2 gap-6">
+                <div>
+                    <h3 class="text-lg font-medium text-blue-400 mb-2">Модель: COCO-SSD</h3>
+                    <ul class="text-gray-400 space-y-1">
+                        <li>• <strong>Базовая архитектура:</strong> MobileNet v2</li>
+                        <li>• <strong>Детектор:</strong> Single Shot Detector (SSD)</li>
+                        <li>• <strong>Датасет:</strong> COCO (80 классов объектов)</li>
+                        <li>• <strong>Целевой класс:</strong> TV monitor (класс #72)</li>
+                    </ul>
+                </div>
+                <div>
+                    <h3 class="text-lg font-medium text-green-400 mb-2">Технический стек</h3>
+                    <ul class="text-gray-400 space-y-1">
+                        <li>• <strong>Фреймворк:</strong> TensorFlow.js</li>
+                        <li>• <strong>Интерфейс:</strong> HTML5 + Tailwind CSS</li>
+                        <li>• <strong>Хранение данных:</strong> LocalStorage (JSON)</li>
+                        <li>• <strong>Отчёты:</strong> jsPDF, SheetJS (xlsx)</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Global variables
+        let model = null;
+        let currentMode = 'image';
+        let videoStream = null;
+        let autoDetectInterval = null;
+        let history = JSON.parse(localStorage.getItem('tvDetectionHistory')) || [];
+
+        // Initialize
+        async function init() {
+            try {
+                model = await cocoSsd.load();
+                document.getElementById('modelStatus').innerHTML = `
+                    <div class="text-green-400">✅ Модель COCO-SSD успешно загружена!</div>
+                `;
+                document.getElementById('modelStatus').className = 'bg-green-900/50 border border-green-600 rounded-lg p-4 mb-6 text-center';
+                updateStats();
+                renderHistory();
+            } catch (error) {
+                document.getElementById('modelStatus').innerHTML = `
+                    <div class="text-red-400">❌ Ошибка загрузки модели: ${error.message}</div>
+                `;
+                document.getElementById('modelStatus').className = 'bg-red-900/50 border border-red-600 rounded-lg p-4 mb-6 text-center';
+            }
+        }
+
+        // Set mode
+        function setMode(mode) {
+            currentMode = mode;
+            document.getElementById('imageMode').classList.toggle('hidden', mode !== 'image');
+            document.getElementById('cameraMode').classList.toggle('hidden', mode !== 'camera');
+            document.getElementById('btnImage').className = mode === 'image' 
+                ? 'px-6 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg transition flex items-center gap-2'
+                : 'px-6 py-3 bg-gray-700 hover:bg-gray-600 rounded-lg transition flex items-center gap-2';
+            document.getElementById('btnCamera').className = mode === 'camera'
+                ? 'px-6 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg transition flex items-center gap-2'
+                : 'px-6 py-3 bg-gray-700 hover:bg-gray-600 rounded-lg transition flex items-center gap-2';
+            
+            if (mode === 'image' && videoStream) {
+                stopCamera();
+            }
+        }
+
+        // Handle image upload
+        function handleImageUpload(event) {
+            const file = event.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    const img = document.getElementById('uploadedImage');
+                    img.src = e.target.result;
+                    img.onload = function() {
+                        document.getElementById('imageContainer').classList.remove('hidden');
+                        document.getElementById('btnDetectImage').disabled = false;
+                        document.getElementById('imageDetections').innerHTML = '';
+                    };
+                };
+                reader.readAsDataURL(file);
+            }
+        }
+
+        // Detect from image
+        async function detectFromImage() {
+            if (!model) return alert('Модель еще загружается...');
+            
+            const img = document.getElementById('uploadedImage');
+            const btn = document.getElementById('btnDetectImage');
+            btn.disabled = true;
+            btn.textContent = '⏳ Обработка...';
+
+            try {
+                const predictions = await model.detect(img);
+                const tvPredictions = predictions.filter(p => p.class === 'tv');
+                displayDetections(tvPredictions, 'imageDetections', img);
+                saveToHistory('image', tvPredictions);
+            } catch (error) {
+                console.error(error);
+                alert('Ошибка обработки: ' + error.message);
+            }
+
+            btn.disabled = false;
+            btn.textContent = '🔍 Запустить обработку';
+        }
+
+        // Start camera
+        async function startCamera() {
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'environment', width: 640, height: 480 } 
+                });
+                const video = document.getElementById('webcam');
+                video.srcObject = videoStream;
+                
+                document.getElementById('btnStartCam').classList.add('hidden');
+                document.getElementById('btnStopCam').classList.remove('hidden');
+                document.getElementById('btnCapture').classList.remove('hidden');
+
+                // Auto detect checkbox listener
+                document.getElementById('autoDetect').onchange = function() {
+                    if (this.checked) {
+                        startAutoDetect();
+                    } else {
+                        stopAutoDetect();
+                    }
+                };
+            } catch (error) {
+                alert('Не удалось получить доступ к камере: ' + error.message);
+            }
+        }
+
+        // Stop camera
+        function stopCamera() {
+            if (videoStream) {
+                videoStream.getTracks().forEach(track => track.stop());
+                videoStream = null;
+            }
+            stopAutoDetect();
+            document.getElementById('webcam').srcObject = null;
+            document.getElementById('btnStartCam').classList.remove('hidden');
+            document.getElementById('btnStopCam').classList.add('hidden');
+            document.getElementById('btnCapture').classList.add('hidden');
+            document.getElementById('videoDetections').innerHTML = '';
+        }
+
+        // Capture and detect
+        async function captureAndDetect() {
+            if (!model) return alert('Модель еще загружается...');
+            
+            const video = document.getElementById('webcam');
+            const canvas = document.getElementById('videoCanvas');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0);
+
+            try {
+                const predictions = await model.detect(video);
+                const tvPredictions = predictions.filter(p => p.class === 'tv');
+                displayDetections(tvPredictions, 'videoDetections', video);
+                saveToHistory('camera', tvPredictions);
+            } catch (error) {
+                console.error(error);
+            }
+        }
+
+        // Auto detect
+        function startAutoDetect() {
+            autoDetectInterval = setInterval(async () => {
+                if (!model || !videoStream) return;
+                const video = document.getElementById('webcam');
+                try {
+                    const predictions = await model.detect(video);
+                    const tvPredictions = predictions.filter(p => p.class === 'tv');
+                    displayDetections(tvPredictions, 'videoDetections', video);
+                } catch (error) {
+                    console.error(error);
+                }
+            }, 500);
+        }
+
+        function stopAutoDetect() {
+            if (autoDetectInterval) {
+                clearInterval(autoDetectInterval);
+                autoDetectInterval = null;
+            }
+            document.getElementById('autoDetect').checked = false;
+        }
+
+        // Display detections
+        function displayDetections(predictions, containerId, sourceElement) {
+            const container = document.getElementById(containerId);
+            container.innerHTML = '';
+
+            const scaleX = sourceElement.clientWidth / (sourceElement.videoWidth || sourceElement.naturalWidth);
+            const scaleY = sourceElement.clientHeight / (sourceElement.videoHeight || sourceElement.naturalHeight);
+
+            predictions.forEach((pred, i) => {
+                const box = document.createElement('div');
+                box.className = 'detection-box';
+                box.style.left = (pred.bbox[0] * scaleX) + 'px';
+                box.style.top = (pred.bbox[1] * scaleY) + 'px';
+                box.style.width = (pred.bbox[2] * scaleX) + 'px';
+                box.style.height = (pred.bbox[3] * scaleY) + 'px';
+                
+                const label = document.createElement('div');
+                label.className = 'detection-label';
+                label.textContent = `TV #${i+1}: ${(pred.score * 100).toFixed(1)}%`;
+                box.appendChild(label);
+                
+                container.appendChild(box);
+            });
+
+            // Show results panel
+            const resultsPanel = document.getElementById('resultsPanel');
+            const resultsContent = document.getElementById('resultsContent');
+            
+            resultsPanel.classList.remove('hidden');
+            resultsContent.innerHTML = `
+                <div class="bg-blue-900/50 rounded-lg p-4">
+                    <div class="text-2xl font-bold text-blue-400">${predictions.length}</div>
+                    <div>Телевизоров обнаружено</div>
+                </div>
+                ${predictions.map((p, i) => `
+                    <div class="bg-gray-700 rounded-lg p-3 flex justify-between items-center">
+                        <span>📺 Телевизор #${i+1}</span>
+                        <span class="text-green-400 font-mono">${(p.score * 100).toFixed(1)}%</span>
+                    </div>
+                `).join('')}
+                ${predictions.length === 0 ? '<p class="text-gray-500 text-center">Телевизоры не обнаружены</p>' : ''}
+            `;
+        }
+
+        // Save to history
+        function saveToHistory(source, predictions) {
+            const record = {
+                id: Date.now(),
+                timestamp: new Date().toISOString(),
+                source: source,
+                tvCount: predictions.length,
+                avgConfidence: predictions.length > 0 
+                    ? predictions.reduce((sum, p) => sum + p.score, 0) / predictions.length 
+                    : 0,
+                details: predictions.map(p => ({
+                    confidence: p.score,
+                    bbox: p.bbox
+                }))
+            };
+            
+            history.unshift(record);
+            localStorage.setItem('tvDetectionHistory', JSON.stringify(history));
+            updateStats();
+            renderHistory();
+        }
+
+        // Update statistics
+        function updateStats() {
+            const totalDetections = history.reduce((sum, r) => sum + r.tvCount, 0);
+            const totalScans = history.length;
+            const avgConf = history.length > 0 
+                ? (history.reduce((sum, r) => sum + r.avgConfidence, 0) / history.length) * 100 
+                : 0;
+
+            document.getElementById('totalDetections').textContent = totalDetections;
+            document.getElementById('totalScans').textContent = totalScans;
+            document.getElementById('avgConfidence').textContent = avgConf.toFixed(1) + '%';
+        }
+
+        // Render history
+        function renderHistory() {
+            const list = document.getElementById('historyList');
+            if (history.length === 0) {
+                list.innerHTML = '<p class="text-gray-500 text-center">История пуста</p>';
+                return;
+            }
+
+            list.innerHTML = history.slice(0, 20).map(r => `
+                <div class="bg-gray-700 rounded-lg p-3">
+                    <div class="flex justify-between items-center">
+                        <span class="text-sm">${r.source === 'image' ? '🖼️' : '📹'} ${new Date(r.timestamp).toLocaleString('ru')}</span>
+                    </div>
+                    <div class="text-blue-400 font-bold">TV: ${r.tvCount} | Точность: ${(r.avgConfidence * 100).toFixed(1)}%</div>
+                </div>
+            `).join('');
+        }
+
+        // Export JSON
+        function exportJSON() {
+            const data = JSON.stringify(history, null, 2);
+            downloadFile(data, 'tv-detection-history.json', 'application/json');
+        }
+
+        // Export Excel
+        function exportExcel() {
+            const wsData = [
+                ['ID', 'Дата/Время', 'Источник', 'Кол-во ТВ', 'Средняя точность (%)']
+            ];
+            
+            history.forEach(r => {
+                wsData.push([
+                    r.id,
+                    new Date(r.timestamp).toLocaleString('ru'),
+                    r.source === 'image' ? 'Изображение' : 'Веб-камера',
+                    r.tvCount,
+                    (r.avgConfidence * 100).toFixed(1)
+                ]);
+            });
+
+            const ws = XLSX.utils.aoa_to_sheet(wsData);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'История');
+            XLSX.writeFile(wb, 'tv-detection-report.xlsx');
+        }
+
+        // Export PDF
+        function exportPDF() {
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF();
+            
+            doc.setFontSize(18);
+            doc.text('TV Detection Report', 105, 20, { align: 'center' });
+            
+            doc.setFontSize(12);
+            doc.text(`Generated: ${new Date().toLocaleString('ru')}`, 20, 35);
+            
+            // Stats
+            const totalTV = history.reduce((sum, r) => sum + r.tvCount, 0);
+            const avgConf = history.length > 0 
+                ? (history.reduce((sum, r) => sum + r.avgConfidence, 0) / history.length) * 100 
+                : 0;
+            
+            doc.setFontSize(14);
+            doc.text('Statistics:', 20, 50);
+            doc.setFontSize(11);
+            doc.text(`Total TVs detected: ${totalTV}`, 25, 60);
+            doc.text(`Total scans: ${history.length}`, 25, 68);
+            doc.text(`Average confidence: ${avgConf.toFixed(1)}%`, 25, 76);
+            
+            // Table header
+            doc.setFontSize(14);
+            doc.text('Detection History:', 20, 92);
+            
+            let y = 102;
+            doc.setFontSize(10);
+            doc.text('Date/Time', 20, y);
+            doc.text('Source', 80, y);
+            doc.text('TVs', 120, y);
+            doc.text('Confidence', 150, y);
+            
+            y += 8;
+            doc.line(20, y - 3, 190, y - 3);
+            
+            history.slice(0, 20).forEach(r => {
+                if (y > 270) {
+                    doc.addPage();
+                    y = 20;
+                }
+                doc.text(new Date(r.timestamp).toLocaleString('ru'), 20, y);
+                doc.text(r.source === 'image' ? 'Image' : 'Camera', 80, y);
+                doc.text(String(r.tvCount), 120, y);
+                doc.text(`${(r.avgConfidence * 100).toFixed(1)}%`, 150, y);
+                y += 7;
+            });
+            
+            doc.save('tv-detection-report.pdf');
+        }
+
+        // Clear history
+        function clearHistory() {
+            if (confirm('Вы уверены, что хотите очистить историю?')) {
+                history = [];
+                localStorage.removeItem('tvDetectionHistory');
+                updateStats();
+                renderHistory();
+                document.getElementById('resultsPanel').classList.add('hidden');
+            }
+        }
+
+        // Download file helper
+        function downloadFile(content, filename, type) {
+            const blob = new Blob([content], { type });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        // Initialize on load
+        init();
+    </script>
+</body>
+</html>
